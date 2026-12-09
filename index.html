@@ -495,7 +495,47 @@
     return an.every((v, i) => Math.abs(v - en[i]) < 1e-6);
   }
 
+  const LOCAL_RUNNER = 'http://127.0.0.1:8899';
+  let localState = null;
+
+  async function localReady() {
+    if (localState !== null) return localState;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1200);
+      const r = await fetch(LOCAL_RUNNER + '/ping', { signal: ctrl.signal });
+      const j = await r.json();
+      localState = !!(r.ok && j.ok);
+    } catch (e) {
+      localState = false;
+    }
+    return localState;
+  }
+
   async function compileRun(code, stdin) {
+    // 优先本机编译器（快），没有就退回在线
+    if (await localReady()) {
+      try {
+        const res = await fetch(LOCAL_RUNNER + '/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: code, stdin: stdin || '' })
+        });
+        const j = await res.json();
+        if (j.ok) {
+          return {
+            output: j.program_output || '',
+            compilerError: j.compiler_error || '',
+            programError: j.program_error || '',
+            status: String(j.status || '0'),
+            local: true
+          };
+        }
+      } catch (e) {
+        localState = false;
+      }
+    }
+
     let got = null, lastErr = '';
     for (let attempt = 1; attempt <= 3 && !got; attempt++) {
       if (attempt > 1) await new Promise(r => setTimeout(r, 2000));
@@ -556,7 +596,7 @@
     if (r.compilerError) text += '【编译错误】\n' + r.compilerError;
     if (r.output) text += (text ? '\n\n' : '') + '【运行输出】\n' + r.output;
     if (r.programError) text += (text ? '\n\n' : '') + '【运行错误】\n' + r.programError;
-    out.textContent = text || '（运行成功，但程序没有任何输出）';
+    out.textContent = (r.local ? '⚡ 本机编译器\n\n' : '') + (text || '（运行成功，但程序没有任何输出）');
   }
 
   async function judgeCode(q, box){
